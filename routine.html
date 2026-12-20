@@ -2496,6 +2496,10 @@
         const DEFAULT_GEMINI_API_KEY = "";
         const GEMINI_MODEL = "gemini-3.5-flash-lite";
         const CUSTOM_INSTRUCTIONS_KEY = "routine_ai_custom_instructions";
+        const OFFLINE_TASKS_KEY = "routine_ai_offline_tasks";
+        const OFFLINE_SETTINGS_KEY = "routine_ai_offline_settings";
+        const OFFLINE_CATEGORIES_KEY = "routine_ai_offline_categories";
+        const OFFLINE_USER_KEY = "routine_ai_offline_user";
         const MAX_INLINE_MEDIA_BYTES = 14 * 1024 * 1024;
         const MAX_UPLOAD_MEDIA_BYTES = 100 * 1024 * 1024;
 
@@ -2802,7 +2806,23 @@
             scheduleDate: null,
             currentTask: null,
             chartInstance: null,
+            offlineMode: false,
             listeners: {}
+        };
+
+        const OfflineStore = {
+            read(key, fallback) {
+                try {
+                    const value = localStorage.getItem(key);
+                    return value ? JSON.parse(value) : fallback;
+                } catch (error) {
+                    console.warn(`Could not read local data (${key}):`, error);
+                    return fallback;
+                }
+            },
+            write(key, value) {
+                localStorage.setItem(key, JSON.stringify(value));
+            }
         };
 
         const Toast = {
@@ -3203,6 +3223,10 @@
             },
 
             async sendMessage() {
+                if (window.state.offlineMode) {
+                    Toast.show("AI chat needs Firebase sign-in. Enable Anonymous Authentication to use it.", "warning");
+                    return;
+                }
                 if (this.mode === "journal") return this.sendJournalMessage();
                 const apiKey = this.getApiKey();
                 if (!apiKey) {
@@ -3637,6 +3661,10 @@ RULES:
                 });
                 document.getElementById("journal-today-label").textContent =
                     new Date(`${this.today()}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+                if (window.state.offlineMode) {
+                    this.render();
+                    return;
+                }
                 this.loadEntries();
                 this.loadLetters();
                 this.loadSettings();
@@ -4648,6 +4676,7 @@ match /users/{userId}/settings/journal {
 
                 onAuthStateChanged(auth, (user) => {
                     if (user) {
+                        window.state.offlineMode = false;
                         window.uid = user.uid;
                         window.displayName = `User ${String(user.uid).slice(0, 6)}`;
                         document.getElementById('display-user-id').textContent = user.uid;
@@ -4669,19 +4698,30 @@ match /users/{userId}/settings/journal {
                     } else {
                         document.getElementById('loader-text').textContent = "Signing in...";
                         signInAnonymously(auth).catch((error) => {
-                            console.error(error);
+                            console.warn("Firebase sign-in unavailable; using local task storage:", error);
                             clearTimeout(loaderTimeout);
                             const loader = document.getElementById('global-loader');
                             if (loader) loader.style.display = 'none';
-                            Toast.show("Running in offline mode.", "warning");
-                            window.uid = "offline-" + Utils.generateId();
+                            window.state.offlineMode = true;
+                            window.uid = localStorage.getItem(OFFLINE_USER_KEY);
+                            if (!window.uid) {
+                                window.uid = "offline-" + Utils.generateId();
+                                localStorage.setItem(OFFLINE_USER_KEY, window.uid);
+                            }
                             window.displayName = "Offline User";
                             document.getElementById('display-user-id').textContent = window.uid;
-                            this.loadSettings();
-                            this.loadCategories();
-                            this.setupRealtimeTasks();
+                            const savedTasks = OfflineStore.read(OFFLINE_TASKS_KEY, []);
+                            const savedSettings = OfflineStore.read(OFFLINE_SETTINGS_KEY, {});
+                            const savedCategories = OfflineStore.read(OFFLINE_CATEGORIES_KEY, window.state.categories);
+                            window.state.tasks = Array.isArray(savedTasks) ? savedTasks : [];
+                            window.state.settings = { ...window.state.settings, ...savedSettings };
+                            window.state.categories = Array.isArray(savedCategories) ? savedCategories : window.state.categories;
+                            this.renderCategoryOptions();
+                            this.applySettings();
+                            this.renderAll();
                             JournalService.init();
                             AIService.init();
+                            Toast.show("Firebase sign-in unavailable. Tasks save on this device only; enable Anonymous Authentication for cloud sync and Journal.", "warning");
                         });
                     }
                 });
@@ -4849,6 +4889,17 @@ match /users/{userId}/settings/journal {
                 s.defaultReminder = parseInt(document.getElementById('setting-reminder').value);
                 s.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
                 s.autoReschedule = document.getElementById('setting-autoreschedule').checked;
+                if (window.state.offlineMode) {
+                    try {
+                        OfflineStore.write(OFFLINE_SETTINGS_KEY, s);
+                        this.applySettings();
+                        Toast.show("Settings saved on this device.");
+                    } catch (error) {
+                        console.error("Offline settings save failed:", error);
+                        Toast.show("Could not save settings on this device.", "error");
+                    }
+                    return;
+                }
                 try {
                     await setDoc(doc(db, `users/${window.uid}/settings/preferences`), s, { merge: true });
                     Toast.show("Settings saved");
@@ -4865,6 +4916,20 @@ match /users/{userId}/settings/journal {
                 if (!val) return;
                 if (window.state.categories.includes(val)) return Toast.show("Category already exists", "warning");
 
+                if (window.state.offlineMode) {
+                    window.state.categories.push(val);
+                    try {
+                        OfflineStore.write(OFFLINE_CATEGORIES_KEY, window.state.categories);
+                        input.value = "";
+                        this.renderCategoryOptions();
+                        Toast.show("Category saved on this device.");
+                    } catch (error) {
+                        window.state.categories.pop();
+                        console.error("Offline category save failed:", error);
+                        Toast.show("Could not save the category on this device.", "error");
+                    }
+                    return;
+                }
                 try {
                     await setDoc(doc(db, `users/${window.uid}/categories`, Utils.generateId()), { name: val });
                     input.value = "";
@@ -5059,6 +5124,28 @@ match /users/{userId}/settings/journal {
                     };
                     if (!t.title) throw new Error("Title is required.");
                     if (t.startTime >= t.endTime) throw new Error("End time must be after start time.");
+                    if (window.state.offlineMode) {
+                        const existing = id ? window.state.tasks.find(task => task.id === id) : null;
+                        if (id && !existing) throw new Error("Task not found.");
+                        const savedTask = {
+                            ...(existing || {}),
+                            ...t,
+                            id: id || Utils.generateId(),
+                            status: existing ? existing.status : "pending",
+                            ownerUid: window.uid,
+                            ownerName: window.displayName,
+                            createdAt: existing ? existing.createdAt : new Date().toISOString()
+                        };
+                        const nextTasks = existing
+                            ? window.state.tasks.map(task => task.id === id ? savedTask : task)
+                            : [...window.state.tasks, savedTask];
+                        OfflineStore.write(OFFLINE_TASKS_KEY, nextTasks);
+                        window.state.tasks = nextTasks;
+                        this.renderAll();
+                        this.closeModal('modal-add-task');
+                        Toast.show(id ? "Task updated on this device." : "Task saved on this device.");
+                        return;
+                    }
                     if (id) {
                         const existing = window.state.tasks.find(x => x.id === id);
                         if (!existing || existing.ownerUid !== window.uid) throw new Error("You can only edit your own tasks.");
@@ -5085,6 +5172,21 @@ match /users/{userId}/settings/journal {
                 if (!t) return;
                 if (t.ownerUid !== window.uid) return Toast.show("You can only update your own tasks.", "warning");
                 const ns = t.status === 'completed' ? 'pending' : 'completed';
+                if (window.state.offlineMode) {
+                    try {
+                        const nextTasks = window.state.tasks.map(task => task.id === id
+                            ? { ...task, status: ns, completedAt: ns === 'completed' ? new Date().toISOString() : null }
+                            : task);
+                        OfflineStore.write(OFFLINE_TASKS_KEY, nextTasks);
+                        window.state.tasks = nextTasks;
+                        this.renderAll();
+                        if (ns === 'completed') Toast.show("Task completed.");
+                    } catch (error) {
+                        console.error("Offline task update failed:", error);
+                        Toast.show("Could not update the task on this device.", "error");
+                    }
+                    return;
+                }
                 try {
                     await updateDoc(doc(db, "sharedTasks", id), {
                         status: ns,
@@ -5154,6 +5256,15 @@ match /users/{userId}/settings/journal {
 
                 try {
                     if (window.state.currentTask.ownerUid !== window.uid) throw new Error("You can only delete your own tasks.");
+                    if (window.state.offlineMode) {
+                        const nextTasks = window.state.tasks.filter(task => task.id !== window.state.currentTask.id);
+                        OfflineStore.write(OFFLINE_TASKS_KEY, nextTasks);
+                        window.state.tasks = nextTasks;
+                        this.renderAll();
+                        Toast.show("Task deleted.");
+                        this.closeModal('modal-task-details');
+                        return;
+                    }
                     await deleteDoc(doc(db, "sharedTasks", window.state.currentTask.id));
                     Toast.show("Task deleted.");
                     this.closeModal('modal-task-details');
@@ -5179,6 +5290,25 @@ match /users/{userId}/settings/journal {
 
                 try {
                     if (window.state.currentTask.ownerUid !== window.uid) throw new Error("You can only update your own tasks.");
+                    if (window.state.offlineMode) {
+                        const currentId = window.state.currentTask.id;
+                        const nextTasks = window.state.tasks.map(task => task.id === currentId
+                            ? {
+                                ...task,
+                                date: nd,
+                                status: 'pending',
+                                utcOffsetMinutes: Utils.getUtcOffsetMinutes(nd, task.startTime),
+                                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+                            }
+                            : task);
+                        OfflineStore.write(OFFLINE_TASKS_KEY, nextTasks);
+                        window.state.tasks = nextTasks;
+                        window.state.currentTask = nextTasks.find(task => task.id === currentId);
+                        this.renderAll();
+                        Toast.show("Task rescheduled on this device.");
+                        this.closeModal('modal-task-details');
+                        return;
+                    }
                     await updateDoc(doc(db, "sharedTasks", window.state.currentTask.id), {
                         date: nd,
                         utcOffsetMinutes: Utils.getUtcOffsetMinutes(nd, window.state.currentTask.startTime),
@@ -5218,6 +5348,39 @@ match /users/{userId}/settings/journal {
                     try {
                         const j = JSON.parse(ev.target.result);
                         if (!j.tasks || !Array.isArray(j.tasks)) throw new Error("Invalid backup file.");
+                        if (window.state.offlineMode) {
+                            const now = new Date().toISOString();
+                            const importedTasks = j.tasks
+                                .filter(t => t && t.title && t.date && t.startTime && t.endTime)
+                                .map(t => ({
+                                    ...t,
+                                    id: Utils.generateId(),
+                                    status: ["pending", "completed", "missed"].includes(t.status) ? t.status : "pending",
+                                    ownerUid: window.uid,
+                                    ownerName: window.displayName,
+                                    createdAt: now,
+                                    updatedAt: now
+                                }));
+                            const importedCategories = Array.isArray(j.categories)
+                                ? j.categories.filter(category => typeof category === "string" && category.trim())
+                                : [];
+                            const tasks = [...window.state.tasks, ...importedTasks];
+                            const categories = [...new Set([...window.state.categories, ...importedCategories])];
+                            const settings = j.settings && typeof j.settings === "object"
+                                ? { ...window.state.settings, ...j.settings }
+                                : window.state.settings;
+                            OfflineStore.write(OFFLINE_TASKS_KEY, tasks);
+                            OfflineStore.write(OFFLINE_CATEGORIES_KEY, categories);
+                            OfflineStore.write(OFFLINE_SETTINGS_KEY, settings);
+                            window.state.tasks = tasks;
+                            window.state.categories = categories;
+                            window.state.settings = settings;
+                            this.renderCategoryOptions();
+                            this.applySettings();
+                            this.renderAll();
+                            Toast.show("Backup restored on this device.");
+                            return;
+                        }
                         document.getElementById('global-loader').style.display = 'flex';
                         document.getElementById('loader-text').textContent = "Restoring data...";
                         const b = writeBatch(db);
