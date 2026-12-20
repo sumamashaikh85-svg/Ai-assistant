@@ -23,10 +23,17 @@ jobs:
           distribution: 'temurin'
           java-version: 21
 
-      - name: Initialize Capacitor & Build APK
+      - name: Install Capacitor & Build APK
         run: |
-          npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/local-notifications
+          set -e
+          cat << 'EOF' > package.json
+          {
+            "name": "routine-ai-assistant",
+            "version": "1.0.0",
+            "private": true
+          }
+          EOF
+          npm install --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/android @capacitor/local-notifications
           npx cap add android
           npx cap sync android
           cd android
