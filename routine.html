@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Routine & Schedule Assistant AI</title>
+    <link rel="icon" href="data:,">
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -2479,7 +2480,9 @@
         {
             "imports": {
                 "@capacitor/core": "https://cdn.jsdelivr.net/npm/@capacitor/core@8.7.1/+esm",
-                "@capacitor/local-notifications": "https://cdn.jsdelivr.net/npm/@capacitor/local-notifications@8.3.2/dist/esm/index.js"
+                "@capacitor/local-notifications": "https://cdn.jsdelivr.net/npm/@capacitor/local-notifications@8.3.2/dist/esm/index.js",
+                "https://cdn.jsdelivr.net/npm/@capacitor/local-notifications@8.3.2/dist/esm/definitions": "https://cdn.jsdelivr.net/npm/@capacitor/local-notifications@8.3.2/dist/esm/definitions.js",
+                "https://cdn.jsdelivr.net/npm/@capacitor/local-notifications@8.3.2/dist/esm/web": "https://cdn.jsdelivr.net/npm/@capacitor/local-notifications@8.3.2/dist/esm/web.js"
             }
         }
     </script>
@@ -4474,7 +4477,9 @@ ${sourceText}`
                 const printWindow = window.open("", "_blank");
                 if (!printWindow) return Toast.show("Allow pop-ups to export a PDF.", "warning");
                 printWindow.document.open();
-                printWindow.document.write(`<!doctype html><html><head><title>${Utils.escapeHTML(title)}</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:15px/1.6 Arial,sans-serif;color:#111827;max-width:850px;margin:32px auto;padding:0 20px}h1,h2{line-height:1.2}img{max-width:100%;max-height:420px;object-fit:contain}section{margin:18px 0;white-space:pre-wrap}@media print{body{margin:0 auto}}</style></head><body>${content}</body></html>`);
+                const closingBody = "<" + "/body>";
+                const closingHtml = "<" + "/html>";
+                printWindow.document.write(`<!doctype html><html><head><title>${Utils.escapeHTML(title)}</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:15px/1.6 Arial,sans-serif;color:#111827;max-width:850px;margin:32px auto;padding:0 20px}h1,h2{line-height:1.2}img{max-width:100%;max-height:420px;object-fit:contain}section{margin:18px 0;white-space:pre-wrap}@media print{body{margin:0 auto}}</style></head><body>${content}${closingBody}${closingHtml}`);
                 printWindow.document.close();
                 printWindow.onload = () => {
                     printWindow.focus();
